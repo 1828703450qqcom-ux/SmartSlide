@@ -4,10 +4,12 @@ SlideAI 本地版 - Web前端服务
 """
 import os
 import sys
+import html
 import json
 import re
 import shutil
 import time
+import uuid
 import threading
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file, send_from_directory
@@ -231,20 +233,20 @@ def extract_svg(text):
     return None
 
 def create_fallback_svg(page_info, canvas, colors, typography):
-    w = canvas.get('width', 1280)
-    h = canvas.get('height', 720)
-    bg = colors.get('background', '#FFFFFF')
-    primary = colors.get('primary', '#2563EB')
-    text_dark = colors.get('text_dark', '#1F2937')
-    title = page_info.get('title', '未命名')
-    brief = page_info.get('brief', '')
-    title_size = typography.get('title_size', 36)
-    body_size = typography.get('body_size', 18)
+    w = int(canvas.get('width', 1280))
+    h = int(canvas.get('height', 720))
+    bg = html.escape(str(colors.get('background', '#FFFFFF')), quote=True)
+    primary = html.escape(str(colors.get('primary', '#2563EB')), quote=True)
+    text_dark = html.escape(str(colors.get('text_dark', '#1F2937')), quote=True)
+    title = html.escape(str(page_info.get('title', '未命名')))
+    brief = html.escape(str(page_info.get('brief', ''))[:60])
+    title_size = int(typography.get('title_size', 36))
+    body_size = int(typography.get('body_size', 18))
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
   <rect width="{w}" height="{h}" fill="{bg}"/>
   <rect x="0" y="0" width="8" height="{h}" fill="{primary}"/>
   <text x="{w//2}" y="{h//2 - 30}" text-anchor="middle" font-family="Microsoft YaHei" font-size="{title_size}" font-weight="bold" fill="{text_dark}">{title}</text>
-  <text x="{w//2}" y="{h//2 + 20}" text-anchor="middle" font-family="Microsoft YaHei" font-size="{body_size}" fill="{text_dark}">{brief[:60]}</text>
+  <text x="{w//2}" y="{h//2 + 20}" text-anchor="middle" font-family="Microsoft YaHei" font-size="{body_size}" fill="{text_dark}">{brief}</text>
 </svg>'''
 
 # ============================================================
@@ -431,7 +433,7 @@ def api_generate():
     style = data.get('style', 'tech')
     language = data.get('lang', 'zh')
 
-    task_id = f"task_{int(time.time() * 1000)}"
+    task_id = f"task_{uuid.uuid4().hex[:12]}"
     tasks[task_id] = {
         'status': 'running',
         'progress': 0,
@@ -456,7 +458,7 @@ def api_task_status(task_id):
         'progress': task['progress'],
         'message': task['message'],
         'logs': task['logs'],
-        'output_path': task['output_path'],
+        'download_ready': bool(task['status'] == 'done' and task['output_path']),
     })
 
 @app.route('/api/download/<task_id>')
