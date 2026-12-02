@@ -7,6 +7,7 @@ import io
 import shutil
 import time
 import zipfile
+from typing import Optional
 
 from flask import Blueprint, request, current_app
 from werkzeug.utils import secure_filename
@@ -21,6 +22,32 @@ from services.ai_service_manager import get_ai_service
 logger = logging.getLogger(__name__)
 
 export_bp = Blueprint('export', __name__, url_prefix='/api/projects')
+
+
+def _validate_project_id(project_id: str) -> Optional[str]:
+    """Return safe project_id or None if traversal/invalid characters appear."""
+    if not project_id or '..' in project_id or '/' in project_id or '\\' in project_id:
+        return None
+    sanitized = secure_filename(project_id)
+    if sanitized != project_id:
+        return None
+    return sanitized
+
+
+def _sanitize_export_filename(raw_name: Optional[str], default_stem: str, ext: str) -> str:
+    """Validate and sanitize export filename, falling back on empty ASCII stems."""
+    if raw_name is None:
+        return f"{default_stem}{ext}"
+    if not isinstance(raw_name, str) or '..' in raw_name or '/' in raw_name or '\\' in raw_name:
+        raise ValueError("Invalid export filename")
+    cleaned = secure_filename(raw_name.strip())
+    if cleaned.lower().endswith(ext):
+        stem = cleaned[:-len(ext)]
+    else:
+        stem = os.path.splitext(cleaned)[0] if '.' in cleaned else cleaned
+    if not stem:
+        stem = default_stem
+    return f"{stem}{ext}"
 
 
 @export_bp.route('/<project_id>/export/pptx', methods=['GET'])
@@ -43,7 +70,11 @@ def export_pptx(project_id):
         }
     """
     try:
-        project = Project.query.get(project_id)
+        s_project_id = _validate_project_id(project_id)
+        if not s_project_id:
+            return bad_request('Invalid project ID')
+
+        project = Project.query.get(s_project_id)
         
         if not project:
             return not_found('Project')
@@ -52,7 +83,7 @@ def export_pptx(project_id):
         selected_page_ids = parse_page_ids_from_query(request)
         logger.debug(f"[export_pptx] selected_page_ids: {selected_page_ids}")
         
-        pages = get_filtered_pages(project_id, selected_page_ids if selected_page_ids else None)
+        pages = get_filtered_pages(s_project_id, selected_page_ids if selected_page_ids else None)
         logger.debug(f"[export_pptx] Exporting {len(pages)} pages")
         
         if not pages:
@@ -71,12 +102,13 @@ def export_pptx(project_id):
             return bad_request("No generated images found for project")
         
         # Determine export directory and filename
-        exports_dir = file_service._get_exports_dir(project_id)
+        exports_dir = file_service._get_exports_dir(s_project_id)
 
         # Get filename from query params or use default
-        filename = secure_filename(request.args.get('filename', f'presentation_{project_id}.pptx'))
-        if not filename.endswith('.pptx'):
-            filename += '.pptx'
+        try:
+            filename = _sanitize_export_filename(request.args.get('filename'), f'presentation_{s_project_id}', '.pptx')
+        except ValueError as err:
+            return bad_request(str(err))
 
         output_path = os.path.join(exports_dir, filename)
 
@@ -84,7 +116,7 @@ def export_pptx(project_id):
         ExportService.create_pptx_from_images(image_paths, output_file=output_path, aspect_ratio=project.image_aspect_ratio)
 
         # Build download URLs
-        download_path = f"/files/{project_id}/exports/{filename}"
+        download_path = f"/files/{s_project_id}/exports/{filename}"
         base_url = request.url_root.rstrip("/")
         download_url_absolute = f"{base_url}{download_path}"
 
@@ -120,14 +152,18 @@ def export_pdf(project_id):
         }
     """
     try:
-        project = Project.query.get(project_id)
+        s_project_id = _validate_project_id(project_id)
+        if not s_project_id:
+            return bad_request('Invalid project ID')
+
+        project = Project.query.get(s_project_id)
         
         if not project:
             return not_found('Project')
         
         # Get page_ids from query params and fetch filtered pages
         selected_page_ids = parse_page_ids_from_query(request)
-        pages = get_filtered_pages(project_id, selected_page_ids if selected_page_ids else None)
+        pages = get_filtered_pages(s_project_id, selected_page_ids if selected_page_ids else None)
         
         if not pages:
             return bad_request("No pages found for project")
@@ -145,12 +181,13 @@ def export_pdf(project_id):
             return bad_request("No generated images found for project")
         
         # Determine export directory and filename
-        exports_dir = file_service._get_exports_dir(project_id)
+        exports_dir = file_service._get_exports_dir(s_project_id)
 
         # Get filename from query params or use default
-        filename = secure_filename(request.args.get('filename', f'presentation_{project_id}.pdf'))
-        if not filename.endswith('.pdf'):
-            filename += '.pdf'
+        try:
+            filename = _sanitize_export_filename(request.args.get('filename'), f'presentation_{s_project_id}', '.pdf')
+        except ValueError as err:
+            return bad_request(str(err))
 
         output_path = os.path.join(exports_dir, filename)
 
@@ -158,7 +195,7 @@ def export_pdf(project_id):
         ExportService.create_pdf_from_images(image_paths, output_file=output_path, aspect_ratio=project.image_aspect_ratio)
 
         # Build download URLs
-        download_path = f"/files/{project_id}/exports/{filename}"
+        download_path = f"/files/{s_project_id}/exports/{filename}"
         base_url = request.url_root.rstrip("/")
         download_url_absolute = f"{base_url}{download_path}"
 
@@ -280,7 +317,11 @@ def export_editable_pptx(project_id):
     轮询 /api/projects/{project_id}/tasks/{task_id} 获取进度和下载链接
     """
     try:
-        project = Project.query.get(project_id)
+        s_project_id = _validate_project_id(project_id)
+        if not s_project_id:
+            return bad_request('Invalid project ID')
+
+        project = Project.query.get(s_project_id)
         
         if not project:
             return not_found('Project')
@@ -290,7 +331,7 @@ def export_editable_pptx(project_id):
         
         # Get page_ids from request body and fetch filtered pages
         selected_page_ids = parse_page_ids_from_body(data)
-        pages = get_filtered_pages(project_id, selected_page_ids if selected_page_ids else None)
+        pages = get_filtered_pages(s_project_id, selected_page_ids if selected_page_ids else None)
         
         if not pages:
             return bad_request("No pages found for project")
@@ -300,11 +341,11 @@ def export_editable_pptx(project_id):
         if not has_images:
             return bad_request("No generated images found for project")
         
-        # Get parameters from request body
-        data = request.get_json() or {}
-        filename = data.get('filename', f'presentation_editable_{project_id}.pptx')
-        if not filename.endswith('.pptx'):
-            filename += '.pptx'
+        # Validate custom filename
+        try:
+            filename = _sanitize_export_filename(data.get('filename'), f'presentation_editable_{s_project_id}', '.pptx')
+        except ValueError as err:
+            return bad_request(str(err))
         
         # 递归分析参数
         # max_depth 语义：1=只处理表层不递归，2=递归一层（处理图片/图表中的子元素）
@@ -348,7 +389,7 @@ def export_editable_pptx(project_id):
         task_manager.submit_task(
             task.id,
             export_editable_pptx_with_recursive_analysis_task,
-            project_id=project_id,
+            project_id=s_project_id,
             filename=filename,
             file_service=file_service,
             page_ids=selected_page_ids if selected_page_ids else None,
