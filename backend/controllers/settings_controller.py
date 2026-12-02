@@ -18,6 +18,7 @@ from services.file_parser_service import FileParserService
 from services.ai_providers.ocr.baidu_accurate_ocr_provider import create_baidu_accurate_ocr_provider
 from services.ai_providers.image.baidu_inpainting_provider import create_baidu_inpainting_provider
 from services.ai_providers import LAZYLLM_VENDORS
+from services.ai_providers.lazyllm_env import ALLOWED_LAZYLLM_VENDORS
 from services.task_manager import task_manager
 from protected.settings_lock_core import (
     force_locked_api_base_url,
@@ -38,6 +39,19 @@ settings_bp = Blueprint(
 def _force_locked_api_base_url(data: dict):
     """Keep all user-configurable model base URLs bound to MHcoding."""
     force_locked_api_base_url(data)
+
+
+def _parse_int_field(value, field_label: str, min_val: int, max_val: int):
+    """Parse strict integer setting within [min_val, max_val], rejecting booleans."""
+    if isinstance(value, bool):
+        return None, f"{field_label} must be an integer between {min_val} and {max_val}"
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None, f"{field_label} must be an integer between {min_val} and {max_val}"
+    if parsed < min_val or parsed > max_val:
+        return None, f"{field_label} must be between {min_val} and {max_val}"
+    return parsed, None
 
 
 @contextmanager
@@ -234,19 +248,15 @@ def update_settings():
 
         # Update worker configuration
         if "max_description_workers" in data:
-            workers = int(data["max_description_workers"])
-            if workers < 1 or workers > 20:
-                return bad_request(
-                    "Max description workers must be between 1 and 20"
-                )
+            workers, err = _parse_int_field(data["max_description_workers"], "Max description workers", 1, 20)
+            if err:
+                return bad_request(err)
             settings.max_description_workers = workers
 
         if "max_image_workers" in data:
-            workers = int(data["max_image_workers"])
-            if workers < 1 or workers > 20:
-                return bad_request(
-                    "Max image workers must be between 1 and 20"
-                )
+            workers, err = _parse_int_field(data["max_image_workers"], "Max image workers", 1, 20)
+            if err:
+                return bad_request(err)
             settings.max_image_workers = workers
 
         # Update model & MinerU configuration (optional, empty values fall back to Config)
@@ -277,18 +287,18 @@ def update_settings():
             settings.enable_text_reasoning = bool(data["enable_text_reasoning"])
         
         if "text_thinking_budget" in data:
-            budget = int(data["text_thinking_budget"])
-            if budget < 1 or budget > 8192:
-                return bad_request("Text thinking budget must be between 1 and 8192")
+            budget, err = _parse_int_field(data["text_thinking_budget"], "Text thinking budget", 1, 8192)
+            if err:
+                return bad_request(err)
             settings.text_thinking_budget = budget
         
         if "enable_image_reasoning" in data:
             settings.enable_image_reasoning = bool(data["enable_image_reasoning"])
         
         if "image_thinking_budget" in data:
-            budget = int(data["image_thinking_budget"])
-            if budget < 1 or budget > 8192:
-                return bad_request("Image thinking budget must be between 1 and 8192")
+            budget, err = _parse_int_field(data["image_thinking_budget"], "Image thinking budget", 1, 8192)
+            if err:
+                return bad_request(err)
             settings.image_thinking_budget = budget
 
         # Update Baidu OCR configuration
@@ -319,11 +329,13 @@ def update_settings():
         if "lazyllm_api_keys" in data:
             keys_data = data["lazyllm_api_keys"]
             if isinstance(keys_data, dict):
-                # Merge with existing keys (only update non-empty values)
+                # Merge with existing keys using vendor allowlist to block env injection
                 existing = settings.get_lazyllm_api_keys_dict()
                 for vendor, key in keys_data.items():
+                    if not isinstance(vendor, str) or vendor.lower() not in ALLOWED_LAZYLLM_VENDORS:
+                        return bad_request(f"Unsupported LazyLLM vendor: {vendor}")
                     if key:  # Only update if a new value is provided
-                        existing[vendor] = key
+                        existing[vendor.lower()] = key
                 settings.lazyllm_api_keys = json.dumps(existing) if existing else None
             elif keys_data is None:
                 settings.lazyllm_api_keys = None
@@ -648,11 +660,13 @@ def _sync_settings_to_config(settings: Settings):
         try:
             keys = json.loads(settings.lazyllm_api_keys)
             for vendor, key in keys.items():
-                if key:
+                if key and isinstance(vendor, str) and vendor.lower() in ALLOWED_LAZYLLM_VENDORS:
                     env_key = f"{vendor.upper()}_API_KEY"
                     if os.environ.get(env_key) != key:
                         ai_config_changed = True
                     os.environ[env_key] = key
+                elif key:
+                    logger.warning(f"Ignoring unknown lazyllm vendor during sync: {vendor}")
         except (json.JSONDecodeError, TypeError):
             pass
     

@@ -228,7 +228,7 @@ def create_app():
         target = (_frontend_path / rel_path).resolve()
         if not target.exists() or not target.is_file():
             return None
-        if not str(target).startswith(str(_frontend_path.resolve())):
+        if not target.is_relative_to(_frontend_path.resolve()):
             return None
         try:
             data = target.read_bytes()
